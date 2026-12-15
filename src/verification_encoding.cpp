@@ -1,5 +1,7 @@
 #include <unordered_map>
 #include <fstream>
+#include <iostream>
+#include <cstdlib>
 
 #include "verification_encoding.hpp"
 #include "cwa.hpp"
@@ -7,21 +9,41 @@
 
 void parseSolution(const string &planFile, vector<solution_step> &plan) {
     ifstream file(planFile);
+    if (!file) {
+        cerr << "Cannot open plan file " << planFile << endl;
+        exit(1);
+    }
     string line;
     while (getline(file, line)) {
-        solution_step s;
-        int endActionName = line.find("[");
-        s.action_name = line.substr(0, endActionName);
-        do {
-            line = line.substr(endActionName + 1);
-            endActionName = line.find(",");
-            if (endActionName >= 0) {
-                s.arguments.push_back(line.substr(0, endActionName));
-            } else {
-                s.arguments.push_back(line.substr(0, line.length() - 1));
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first == string::npos) continue;
+        line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+        const auto open = line.find('[');
+        solution_step step;
+        step.action_name = line.substr(0, open);
+        if (open != string::npos) {
+            if (line.find(']') != line.size() - 1 || line.find('[', open + 1) != string::npos) {
+                cerr << "Expected action[arguments] at plan step " << plan.size() << endl;
+                exit(1);
             }
-        } while (endActionName >= 0);
-        plan.push_back(s);
+            // Both name and name[] denote a step without arguments.
+            const auto end = line.size() - 1;
+            size_t pos = open + 1;
+            while (pos < end) {
+                const auto sep = line.find_first_of(",]", pos);
+                if (sep == pos || (sep < end && sep + 1 == end)) {
+                    cerr << "Empty argument at plan step " << plan.size() << endl;
+                    exit(1);
+                }
+                step.arguments.push_back(line.substr(pos, sep - pos));
+                pos = sep + 1;
+            }
+        }
+        plan.push_back(step);
+    }
+    if (file.bad()) {
+        cerr << "Cannot read plan file " << planFile << endl;
+        exit(1);
     }
 }
 
@@ -49,9 +71,21 @@ void encode_plan_verification(string & planFile){
 	vector<task> newAbstract;
 	int orgActions = primitive_tasks.size();
 	
+	set<string> actionNames;
+	for (const auto &action : primitive_tasks) actionNames.insert(action.name);
+
 	for (size_t ai = 0; ai < plan.size(); ai++) {
 	    // find action from the plan
-	    task t = task_name_map.find(plan[ai].action_name)->second;
+	    auto found = task_name_map.find(plan[ai].action_name);
+	    if (found == task_name_map.end() || !actionNames.count(found->first)) {
+	        cerr << "Unknown action at plan step " << ai << ": " << plan[ai].action_name << endl;
+	        exit(1);
+	    }
+	    task t = found->second;
+	    if (plan[ai].arguments.size() != static_cast<size_t>(t.number_of_original_vars)) {
+	        cerr << "Wrong number of arguments for " << t.name << " at plan step " << ai << endl;
+	        exit(1);
+	    }
 	    // remove it from actions and store it so that it is added to abstract tasks later on
 	    // it is still in the mapping used before -> needed when an action is contained more than once
 	    auto iter = primitive_tasks.begin();
@@ -84,6 +118,9 @@ void encode_plan_verification(string & planFile){
 	        string var = t.vars[pi].first;
 	        actionCopy.vars.push_back(make_pair(var, argToType[argName])); // add argument with the newly created type
 	    }
+	    // Extra variables represent constants introduced by the parser.
+	    actionCopy.vars.insert(actionCopy.vars.end(),
+	                           t.vars.begin() + t.number_of_original_vars, t.vars.end());
 	    // no deep copy needed
 	    for (size_t i = 0; i < t.prec.size(); i++) {
 	        actionCopy.prec.push_back(t.prec[i]);
@@ -145,6 +182,13 @@ void encode_plan_verification(string & planFile){
 	
 	// all original actions not contained in the plan to verify get a new predicate that make them unreachable
 	for (size_t i = 0; i < (orgActions - newAbstract.size()); i++) {
+	    // Method checks are inserted by the parser, so they have no plan position.
+	    const auto &action = primitive_tasks[i];
+	    if (action.artificial &&
+	        (action.name.rfind(method_precondition_action_name, 0) == 0 ||
+	         action.name.rfind(immediate_method_precondition_action_name, 0) == 0))
+	        continue;
+
 	    literal l;
 	    l.predicate = pUnreachable.name;
 	    l.positive = true;
