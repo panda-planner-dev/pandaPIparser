@@ -145,6 +145,13 @@ void encode_plan_verification(string & planFile){
 	
 	// all original actions not contained in the plan to verify get a new predicate that make them unreachable
 	for (size_t i = 0; i < (orgActions - newAbstract.size()); i++) {
+	    // Method checks are inserted by the parser, so they have no plan position.
+	    const auto &action = primitive_tasks[i];
+	    if (action.artificial &&
+	        (action.name.rfind(method_precondition_action_name, 0) == 0 ||
+	         action.name.rfind(immediate_method_precondition_action_name, 0) == 0))
+	        continue;
+
 	    literal l;
 	    l.predicate = pUnreachable.name;
 	    l.positive = true;
